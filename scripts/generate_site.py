@@ -6,14 +6,16 @@ Outputs:
   docs/index.html                — GitHub Pages multi-tab site
 """
 
-import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
-import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+
+from accuracy.backtest import run_backtest, summarize_backtest
+from accuracy.metrics import bias, mape
+from forecast.config import ForecastConfig
 
 ROOT = Path(__file__).parent.parent
 MRR_PATH = ROOT / "data/sample/heady_partners_mrr.csv"
@@ -23,10 +25,10 @@ DOCS_DIR = ROOT / "docs"
 
 BLUE = "#2563eb"
 SLATE = "#1e293b"
-LIGHT_BLUE = "#dbeafe"
 RED = "#ef4444"
-GRAY = "#94a3b8"
 GREEN = "#10b981"
+GRAY = "#94a3b8"
+AMBER = "#f59e0b"
 
 
 # ── Data ──────────────────────────────────────────────────────────────────────
@@ -37,6 +39,13 @@ def load_data() -> tuple[pd.DataFrame, pd.DataFrame]:
     return hist, fc
 
 
+def load_backtest(hist: pd.DataFrame) -> pd.DataFrame:
+    series = hist.set_index("date")["mrr"].astype(float)
+    config = ForecastConfig(model="ets", random_seed=42)
+    results = run_backtest(series, config, min_train_months=24)
+    return summarize_backtest(results, rolling_window=3)
+
+
 # ── Matplotlib PNG (for README) ───────────────────────────────────────────────
 
 def make_static_chart(hist: pd.DataFrame, fc: pd.DataFrame) -> None:
@@ -44,32 +53,23 @@ def make_static_chart(hist: pd.DataFrame, fc: pd.DataFrame) -> None:
     fig.patch.set_facecolor("white")
     ax.set_facecolor("#f8fafc")
 
-    # historical MRR
     ax.plot(hist["date"], hist["mrr"] / 1e6, color=BLUE, linewidth=2.5, label="Historical MRR")
-
-    # forecast
     ax.plot(fc["date"], fc["forecast"] / 1e6, color=BLUE, linewidth=2.5,
             linestyle="--", label="Forecast (ETS, 80% CI)")
-    ax.fill_between(fc["date"], fc["lower"] / 1e6, fc["upper"] / 1e6,
-                    color=BLUE, alpha=0.12)
+    ax.fill_between(fc["date"], fc["lower"] / 1e6, fc["upper"] / 1e6, color=BLUE, alpha=0.12)
 
-    # Q3 2024 miss shading
-    q3_start = pd.Timestamp("2024-07-01")
-    q3_end = pd.Timestamp("2024-10-01")
-    ax.axvspan(q3_start, q3_end, color=RED, alpha=0.08, label="Q3 2024 miss")
+    ax.axvspan(pd.Timestamp("2024-07-01"), pd.Timestamp("2024-10-01"),
+               color=RED, alpha=0.08, label="Q3 2024 miss")
     ax.annotate("Q3 miss", xy=(pd.Timestamp("2024-08-15"), 1.19),
                 fontsize=8.5, color=RED, ha="center")
 
-    # enterprise motion annotation
     ax.axvline(pd.Timestamp("2023-07-01"), color=GRAY, linewidth=1, linestyle=":")
     ax.annotate("Enterprise motion\nkicks in", xy=(pd.Timestamp("2023-07-01"), 0.72),
                 fontsize=8, color=GRAY, ha="center",
                 xytext=(pd.Timestamp("2023-07-01"), 0.69),
                 arrowprops=dict(arrowstyle="-", color=GRAY, lw=0.8))
 
-    # divider between historical and forecast
     ax.axvline(pd.Timestamp("2025-01-01"), color=SLATE, linewidth=0.8, linestyle="--", alpha=0.4)
-
     ax.set_ylabel("MRR ($M)", fontsize=11, color=SLATE)
     ax.set_title("Heady Partners — Monthly Recurring Revenue & 12-Month Forecast",
                  fontsize=13, fontweight="bold", color=SLATE, pad=14)
@@ -87,15 +87,14 @@ def make_static_chart(hist: pd.DataFrame, fc: pd.DataFrame) -> None:
     print(f"PNG written to {out}")
 
 
-# ── Plotly JSON (for GitHub Pages) ───────────────────────────────────────────
+# ── Plotly: MRR Forecast Chart ─────────────────────────────────────────────────
 
-def make_plotly_json(hist: pd.DataFrame, fc: pd.DataFrame) -> str:
+def make_forecast_plotly_json(hist: pd.DataFrame, fc: pd.DataFrame) -> str:
     fig = go.Figure()
 
     fig.add_trace(go.Scatter(
         x=hist["date"], y=hist["mrr"] / 1e6,
-        name="Historical MRR",
-        line=dict(color=BLUE, width=3),
+        name="Historical MRR", line=dict(color=BLUE, width=3),
         hovertemplate="<b>%{x|%b %Y}</b><br>MRR: $%{y:.3f}M<extra></extra>",
     ))
 
@@ -104,38 +103,30 @@ def make_plotly_json(hist: pd.DataFrame, fc: pd.DataFrame) -> str:
         y=pd.concat([fc["upper"] / 1e6, fc["lower"][::-1] / 1e6]),
         fill="toself", fillcolor="rgba(37,99,235,0.10)",
         line=dict(color="rgba(0,0,0,0)"),
-        name="80% Confidence Interval",
-        hoverinfo="skip",
+        name="80% Confidence Interval", hoverinfo="skip",
     ))
 
     fig.add_trace(go.Scatter(
         x=fc["date"], y=fc["forecast"] / 1e6,
-        name="Forecast",
-        line=dict(color=BLUE, width=3, dash="dash"),
+        name="Forecast", line=dict(color=BLUE, width=3, dash="dash"),
         hovertemplate="<b>%{x|%b %Y}</b><br>Forecast: $%{y:.3f}M<extra></extra>",
     ))
 
-    # Q3 miss shading
-    fig.add_vrect(
-        x0="2024-07-01", x1="2024-10-01",
-        fillcolor=RED, opacity=0.08, line_width=0,
-        annotation_text="Q3 miss", annotation_position="top left",
-        annotation_font=dict(color=RED, size=11),
-    )
+    fig.add_vrect(x0="2024-07-01", x1="2024-10-01", fillcolor=RED, opacity=0.08,
+                  line_width=0, annotation_text="Q3 miss",
+                  annotation_position="top left",
+                  annotation_font=dict(color=RED, size=11))
 
-    # Enterprise motion line
     fig.add_vline(x="2023-07-01", line_dash="dot", line_color=GRAY, line_width=1.5)
-    fig.add_annotation(
-        x="2023-07-01", y=0.97, yref="paper",
-        text="Enterprise motion", showarrow=False,
-        font=dict(color=GRAY, size=10), xanchor="left", xshift=6,
-    )
+    fig.add_annotation(x="2023-07-01", y=0.97, yref="paper",
+                       text="Enterprise motion", showarrow=False,
+                       font=dict(color=GRAY, size=10), xanchor="left", xshift=6)
 
     fig.update_layout(
-        plot_bgcolor="#f8fafc",
-        paper_bgcolor="white",
+        plot_bgcolor="#f8fafc", paper_bgcolor="white",
         font=dict(family="Inter, system-ui, sans-serif", color=SLATE),
-        title=dict(text="Heady Partners — MRR & 12-Month Forecast", font=dict(size=16, color=SLATE)),
+        title=dict(text="Heady Partners — MRR & 12-Month Forecast",
+                   font=dict(size=16, color=SLATE)),
         yaxis=dict(tickprefix="$", ticksuffix="M", tickformat=".2f",
                    gridcolor="#e2e8f0", title="MRR"),
         xaxis=dict(gridcolor="#e2e8f0"),
@@ -144,6 +135,74 @@ def make_plotly_json(hist: pd.DataFrame, fc: pd.DataFrame) -> str:
         margin=dict(t=80, b=40, l=60, r=20),
         height=440,
     )
+    return fig.to_json()
+
+
+# ── Plotly: Model Drift Chart ─────────────────────────────────────────────────
+
+def make_drift_plotly_json(bt: pd.DataFrame) -> str:
+    valid = bt.dropna(subset=["mape_rolling"])
+
+    bar_colors = [RED if v > 0 else GREEN for v in valid["error_pct"]]
+
+    fig = make_subplots(
+        rows=2, cols=1, shared_xaxes=True,
+        row_heights=[0.65, 0.35],
+        vertical_spacing=0.08,
+    )
+
+    # ── Row 1: Rolling MAPE ──
+    fig.add_trace(go.Scatter(
+        x=valid["date"], y=valid["mape_rolling"] * 100,
+        name="3-Month Rolling MAPE",
+        line=dict(color=BLUE, width=3),
+        hovertemplate="<b>%{x|%b %Y}</b><br>MAPE: %{y:.1f}%<extra></extra>",
+    ), row=1, col=1)
+
+    # threshold line at 5%
+    fig.add_hline(y=5, line_dash="dot", line_color=AMBER, line_width=1.5,
+                  annotation_text="5% threshold", annotation_position="right",
+                  annotation_font=dict(color=AMBER, size=10), row=1, col=1)
+
+    # ── Row 2: Monthly Bias bars ──
+    fig.add_trace(go.Bar(
+        x=valid["date"], y=valid["error_pct"] * 100,
+        name="Monthly Bias (%)",
+        marker_color=bar_colors,
+        hovertemplate="<b>%{x|%b %Y}</b><br>Bias: %{y:.1f}%<extra></extra>",
+        opacity=0.75,
+    ), row=2, col=1)
+
+    fig.add_hline(y=0, line_color=SLATE, line_width=0.8, row=2, col=1)
+
+    # Q3 miss shading across both rows
+    for row in [1, 2]:
+        fig.add_vrect(x0="2024-07-01", x1="2024-10-01", fillcolor=RED,
+                      opacity=0.07, line_width=0, row=row, col=1)
+
+    # Enterprise motion annotation
+    fig.add_vline(x="2023-07-01", line_dash="dot", line_color=GRAY,
+                  line_width=1.5, row=1, col=1)
+    fig.add_annotation(x="2023-07-01", y=0.97, yref="paper",
+                       text="Enterprise motion", showarrow=False,
+                       font=dict(color=GRAY, size=10), xanchor="left", xshift=6)
+
+    fig.update_layout(
+        plot_bgcolor="#f8fafc", paper_bgcolor="white",
+        font=dict(family="Inter, system-ui, sans-serif", color=SLATE),
+        title=dict(text="Heady Partners — Backtest Accuracy & Drift Detection",
+                   font=dict(size=16, color=SLATE)),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+        hovermode="x unified",
+        margin=dict(t=80, b=40, l=60, r=20),
+        height=500,
+        barmode="relative",
+    )
+    fig.update_yaxes(title_text="MAPE (%)", ticksuffix="%",
+                     gridcolor="#e2e8f0", row=1, col=1)
+    fig.update_yaxes(title_text="Bias (%)", ticksuffix="%",
+                     gridcolor="#e2e8f0", row=2, col=1)
+    fig.update_xaxes(gridcolor="#e2e8f0")
 
     return fig.to_json()
 
@@ -163,7 +222,6 @@ HTML_TEMPLATE = """\
     body {{ font-family: Inter, system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; }}
     a {{ color: #2563eb; }}
 
-    /* ── Header ── */
     header {{
       background: #1e293b; color: white; padding: 24px 40px;
       display: flex; align-items: center; gap: 16px;
@@ -175,8 +233,7 @@ HTML_TEMPLATE = """\
       padding: 4px 12px; border-radius: 20px; font-size: 0.75rem; font-weight: 600;
     }}
 
-    /* ── Tabs ── */
-    nav {{ background: white; border-bottom: 1px solid #e2e8f0; padding: 0 40px; display: flex; gap: 0; }}
+    nav {{ background: white; border-bottom: 1px solid #e2e8f0; padding: 0 40px; display: flex; }}
     nav button {{
       background: none; border: none; cursor: pointer;
       padding: 16px 20px; font-size: 0.875rem; font-weight: 500; color: #64748b;
@@ -185,12 +242,10 @@ HTML_TEMPLATE = """\
     nav button:hover {{ color: #1e293b; }}
     nav button.active {{ color: #2563eb; border-bottom-color: #2563eb; }}
 
-    /* ── Content ── */
     main {{ max-width: 960px; margin: 0 auto; padding: 40px 24px; }}
     .tab-content {{ display: none; }}
     .tab-content.active {{ display: block; }}
 
-    /* ── Overview ── */
     .hero {{ margin-bottom: 40px; }}
     .hero h2 {{ font-size: 1.75rem; font-weight: 700; color: #0f172a; margin-bottom: 10px; line-height: 1.3; }}
     .hero p {{ font-size: 1rem; color: #475569; line-height: 1.7; max-width: 680px; }}
@@ -211,7 +266,6 @@ HTML_TEMPLATE = """\
     }}
     .cta:hover {{ background: #1d4ed8; }}
 
-    /* ── ARR Bridge ── */
     .chart-container {{ background: white; border: 1px solid #e2e8f0; border-radius: 10px; padding: 24px; }}
     .chart-narrative {{ margin-bottom: 24px; }}
     .chart-narrative h2 {{ font-size: 1.3rem; font-weight: 700; color: #0f172a; margin-bottom: 8px; }}
@@ -220,36 +274,21 @@ HTML_TEMPLATE = """\
     .metric {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px 20px; flex: 1; }}
     .metric .label {{ font-size: 0.75rem; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em; }}
     .metric .value {{ font-size: 1.4rem; font-weight: 700; color: #0f172a; margin-top: 4px; }}
+    .metric .value.warn {{ color: #ef4444; }}
     .metric .sub {{ font-size: 0.75rem; color: #94a3b8; margin-top: 2px; }}
-
-    /* ── Accuracy ── */
-    .placeholder {{
-      background: white; border: 1px solid #e2e8f0; border-radius: 10px;
-      padding: 48px; text-align: center;
-    }}
-    .placeholder h3 {{ font-size: 1.1rem; font-weight: 600; color: #0f172a; margin-bottom: 8px; }}
-    .placeholder p {{ font-size: 0.9rem; color: #64748b; line-height: 1.7; max-width: 520px; margin: 0 auto; }}
-    .pill {{
-      display: inline-block; background: #fef3c7; color: #92400e;
-      padding: 2px 10px; border-radius: 20px; font-size: 0.75rem; font-weight: 600;
-      margin-bottom: 16px;
-    }}
     .story-card {{
       background: white; border: 1px solid #e2e8f0; border-left: 3px solid #2563eb;
-      border-radius: 8px; padding: 20px 24px; margin: 16px 0; text-align: left;
+      border-radius: 8px; padding: 20px 24px; margin: 16px 0;
     }}
     .story-card h4 {{ font-size: 0.9rem; font-weight: 600; color: #0f172a; margin-bottom: 6px; }}
     .story-card p {{ font-size: 0.85rem; color: #475569; line-height: 1.6; }}
 
-    /* ── Architecture ── */
     pre {{
       background: #1e293b; color: #e2e8f0; padding: 24px; border-radius: 10px;
       font-size: 0.8rem; line-height: 1.6; overflow-x: auto;
     }}
     .arch-modules {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 24px; }}
-    .arch-module {{
-      background: white; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px;
-    }}
+    .arch-module {{ background: white; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px; }}
     .arch-module h4 {{ font-size: 0.875rem; font-weight: 600; color: #0f172a; margin-bottom: 8px; }}
     .arch-module p {{ font-size: 0.8rem; color: #64748b; line-height: 1.5; }}
 
@@ -291,7 +330,6 @@ HTML_TEMPLATE = """\
         See the demo →
       </button>
     </div>
-
     <div class="modules">
       <div class="module">
         <div class="module-icon">📈</div>
@@ -312,7 +350,6 @@ HTML_TEMPLATE = """\
         <p class="question">"How are we tracking against plan?"</p>
       </div>
     </div>
-
     <p style="font-size:0.85rem; color:#64748b;">
       Built with Python 3.11 · pandas · statsmodels · Prophet · SQLite · Pydantic · uv ·
       <a href="https://github.com/tylerwarren757/saas-forecast-kit">View on GitHub →</a>
@@ -330,7 +367,6 @@ HTML_TEMPLATE = """\
         and a 12-month ETS forecast from the point of recovery.
       </p>
     </div>
-
     <div class="metrics">
       <div class="metric">
         <div class="label">Starting ARR (Jan 2022)</div>
@@ -348,7 +384,6 @@ HTML_TEMPLATE = """\
         <div class="sub">ETS model, 80% CI</div>
       </div>
     </div>
-
     <div class="chart-container">
       <div id="mrr-chart" style="width:100%;"></div>
     </div>
@@ -359,36 +394,41 @@ HTML_TEMPLATE = """\
     <div class="chart-narrative">
       <h2>Demo: Model Drift Detection</h2>
       <p>
-        Six months after the initial Heady Partners engagement, their sales team hired its first enterprise rep.
+        Six months after the initial engagement, Heady Partners hired their first enterprise sales rep.
         Deal sizes tripled, close rates dropped, and the churn profile shifted from high-volume SMB to
-        low-volume, high-ACV enterprise. The old model didn't know this had happened.
+        low-volume, high-ACV enterprise. The chart below shows what the backtesting engine caught —
+        in real time, before it became a board-level miss.
       </p>
     </div>
-
-    <div class="story-card">
-      <h4>What the accuracy tracker caught</h4>
+    <div class="metrics">
+      <div class="metric">
+        <div class="label">Overall Backtest MAPE</div>
+        <div class="value">{overall_mape}%</div>
+        <div class="sub">18-month walk-forward</div>
+      </div>
+      <div class="metric">
+        <div class="label">Peak Rolling MAPE</div>
+        <div class="value warn">{peak_mape}%</div>
+        <div class="sub">Q3 2024 — threshold breach</div>
+      </div>
+      <div class="metric">
+        <div class="label">Post-Q3 MAPE</div>
+        <div class="value">{post_mape}%</div>
+        <div class="sub">Oct–Dec 2024 recovery</div>
+      </div>
+    </div>
+    <div class="chart-container">
+      <div id="drift-chart" style="width:100%;"></div>
+    </div>
+    <div class="story-card" style="margin-top:24px;">
+      <h4>How to read this chart</h4>
       <p>
-        Rolling 3-month MAPE held between 3–4% for the first 12 months. Starting in Q3 2023,
-        it crept to 6%, then 9%, then 11% — while bias turned consistently positive, meaning the model
-        was systematically over-forecasting. The tracker flagged this pattern three months before it
-        would have caused a board-level miss.
+        The top panel shows 3-month rolling MAPE — the model's average forecast error over a trailing
+        quarter. When MAPE crosses the 5% threshold (amber line), the model needs attention.
+        The bottom panel shows monthly bias: red bars mean the model over-forecast (optimistic),
+        green means it under-forecast (conservative). Sustained red bias is the clearest signal
+        that the model's assumptions have gone stale.
       </p>
-    </div>
-
-    <div class="story-card">
-      <h4>The fix</h4>
-      <p>
-        Refit the model on the post-enterprise-motion data only. Prophet — which handles regime changes
-        better than ETS — was substituted. MAPE dropped back to 4% within two months. The plan of record
-        was revised and a new board forecast was issued.
-      </p>
-    </div>
-
-    <div class="placeholder" style="margin-top:24px;">
-      <span class="pill">Chart in progress</span>
-      <h3>Rolling MAPE &amp; Bias Chart</h3>
-      <p>Interactive accuracy tracking chart coming soon — will show 3-month rolling MAPE and bias across
-      both the SMB and enterprise phases, with the drift annotation.</p>
     </div>
   </div>
 
@@ -424,7 +464,6 @@ HTML_TEMPLATE = """\
                ▼
           SQLite DB (local)
     </pre>
-
     <div class="arch-modules">
       <div class="arch-module">
         <h4>forecast/</h4>
@@ -432,7 +471,7 @@ HTML_TEMPLATE = """\
       </div>
       <div class="arch-module">
         <h4>accuracy/</h4>
-        <p>Logs forecasts at the time they're made — not retroactively. Rolling MAPE, RMSE, and bias detection. Designed to surface model drift.</p>
+        <p>Walk-forward backtesting engine, live accuracy tracker, rolling MAPE/bias reporting. Designed to surface model drift before it compounds.</p>
       </div>
       <div class="arch-module">
         <h4>plan/</h4>
@@ -455,9 +494,11 @@ HTML_TEMPLATE = """\
     btn.classList.add('active');
   }}
 
-  // Render Plotly chart when ARR Bridge tab is shown
-  const chartData = {plotly_json};
-  Plotly.newPlot('mrr-chart', chartData.data, chartData.layout, {{responsive: true}});
+  const forecastData = {forecast_json};
+  Plotly.newPlot('mrr-chart', forecastData.data, forecastData.layout, {{responsive: true}});
+
+  const driftData = {drift_json};
+  Plotly.newPlot('drift-chart', driftData.data, driftData.layout, {{responsive: true}});
 </script>
 
 </body>
@@ -465,9 +506,23 @@ HTML_TEMPLATE = """\
 """
 
 
-def make_html_site(hist: pd.DataFrame, fc: pd.DataFrame) -> None:
-    plotly_json = make_plotly_json(hist, fc)
-    html = HTML_TEMPLATE.format(plotly_json=plotly_json)
+def make_html_site(hist: pd.DataFrame, fc: pd.DataFrame, bt: pd.DataFrame) -> None:
+    forecast_json = make_forecast_plotly_json(hist, fc)
+    drift_json = make_drift_plotly_json(bt)
+
+    valid = bt.dropna(subset=["mape_rolling"])
+    overall = mape(bt.dropna(subset=["forecast"])["actual"],
+                   bt.dropna(subset=["forecast"])["forecast"]) * 100
+    peak = valid["mape_rolling"].max() * 100
+    post_q3 = valid[valid["date"] >= "2024-10-01"]["mape_rolling"].mean() * 100
+
+    html = HTML_TEMPLATE.format(
+        forecast_json=forecast_json,
+        drift_json=drift_json,
+        overall_mape=f"{overall:.1f}",
+        peak_mape=f"{peak:.1f}",
+        post_mape=f"{post_q3:.1f}",
+    )
     out = DOCS_DIR / "index.html"
     out.write_text(html)
     print(f"HTML site written to {out}")
@@ -477,6 +532,10 @@ def make_html_site(hist: pd.DataFrame, fc: pd.DataFrame) -> None:
 
 if __name__ == "__main__":
     hist, fc = load_data()
+    print("Running backtest...")
+    bt = load_backtest(hist)
+    bt.to_csv(ROOT / "data/processed/backtest_results.csv", index=False)
+    print(f"Backtest complete — {len(bt)} windows")
     make_static_chart(hist, fc)
-    make_html_site(hist, fc)
+    make_html_site(hist, fc, bt)
     print("Done.")
