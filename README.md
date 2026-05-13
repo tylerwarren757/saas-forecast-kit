@@ -6,6 +6,10 @@ Built for finance and RevOps teams that have outgrown spreadsheet forecasting bu
 
 ---
 
+**[Live Demo →](https://tylerwarren757.github.io/saas-forecast-kit/)**
+
+![Heady Partners MRR & Forecast](docs/assets/mrr_forecast.png)
+
 ## What It Does
 
 Three loosely coupled modules:
